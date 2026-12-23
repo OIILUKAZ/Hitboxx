@@ -27,32 +27,44 @@ private object UpdateContentFingerprint : Fingerprint(
 @Suppress("unused")
 val adaptiveColorPatch = patch(
     name = "Cor adaptável na tradução",
-    description = "Adapta o fundo da caixa e alterna 100%, 80%, 60% e 40% de opacidade ao tocar e segurar o texto.",
+    description = "Usa a cor do recorte real da caixa. Toque longo alterna a opacidade.",
     default = true,
 ) {
     compatibleWith(COMPATIBILITY)
     extendWith("extensions/extension.mpe")
     execute {
         CaptureFingerprint.method.apply {
-            val matches = instructions.withIndex().filter { (_, instruction) ->
-                val ref = (instruction as? ReferenceInstruction)?.reference as? MethodReference
-                ref?.definingClass == "Lcom/niven/foundation/ext/BitmapExtKt;" &&
-                    ref.name == "cropAndResize" &&
-                    ref.returnType == "Landroid/graphics/Bitmap;"
+            // cropAndResize é o bitmap da tela inteira. O recorte selecionado é o retorno
+            // de Bitmap.createBitmap(Bitmap, x, y, width, height).
+            val cropCalls = instructions.withIndex().filter { (_, instruction) ->
+                val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+                reference?.definingClass == "Landroid/graphics/Bitmap;" &&
+                    reference.name == "createBitmap" &&
+                    reference.returnType == "Landroid/graphics/Bitmap;" &&
+                    reference.parameterTypes.map { it.toString() } ==
+                        listOf("Landroid/graphics/Bitmap;", "I", "I", "I", "I")
             }
-            check(matches.size == 1) {
-                "Esperada uma chamada BitmapExtKt.cropAndResize(Bitmap), encontradas: ${matches.size}"
+
+            check(cropCalls.size == 1) {
+                "Esperada uma chamada Bitmap.createBitmap(Bitmap, int, int, int, int), encontradas: ${cropCalls.size}"
             }
-            val callIndex = matches.single().index
-            check(instructions[callIndex + 1].opcode == Opcode.MOVE_RESULT_OBJECT) {
-                "cropAndResize não é seguida por move-result-object"
+
+            val moveResultIndex = cropCalls.single().index + 1
+            check(
+                moveResultIndex < instructions.size &&
+                    instructions[moveResultIndex].opcode == Opcode.MOVE_RESULT_OBJECT
+            ) {
+                "Bitmap.createBitmap não é seguido por move-result-object"
             }
-            val register = getInstruction<OneRegisterInstruction>(callIndex + 1).registerA
+
+            // Amostra exatamente o bitmap retornado pelo createBitmap (o recorte), não a tela inteira.
+            val bitmapRegister = getInstruction<OneRegisterInstruction>(moveResultIndex).registerA
             addInstructions(
-                callIndex + 2,
-                "invoke-static/range { v$register .. v$register }, $EXT->sample(Landroid/graphics/Bitmap;)V",
+                moveResultIndex + 1,
+                "invoke-static/range { v$bitmapRegister .. v$bitmapRegister }, $EXT->sample(Landroid/graphics/Bitmap;)V",
             )
         }
+
         UpdateContentFingerprint.method.addInstructions(
             0,
             "invoke-static/range { p0 .. p0 }, $EXT->apply(Landroid/view/View;)V",
