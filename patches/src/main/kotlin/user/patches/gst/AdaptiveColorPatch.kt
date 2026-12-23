@@ -5,8 +5,7 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.patch.patch
-import com.android.tools.smali.dexlib2.Opcode
-import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 
@@ -27,37 +26,31 @@ private object UpdateContentFingerprint : Fingerprint(
 @Suppress("unused")
 val adaptiveColorPatch = patch(
     name = "Cor adaptável na tradução",
-    description = "Usa a cor do bitmap recortado, sem ler a tela inteira.",
+    description = "Usa a cor do bitmap recortado, com fallback seguro para o bitmap inteiro.",
     default = true,
 ) {
     compatibleWith(COMPATIBILITY)
     extendWith("extensions/extension.mpe")
     execute {
         CaptureFingerprint.method.apply {
-            val cropCalls = instructions.withIndex().filter { (_, instruction) ->
-                val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
-                reference?.definingClass == "Landroid/graphics/Bitmap;" &&
-                    reference.name == "createBitmap" &&
-                    reference.returnType == "Landroid/graphics/Bitmap;" &&
-                    reference.parameterTypes.map { it.toString() } ==
-                        listOf("Landroid/graphics/Bitmap;", "I", "I", "I", "I")
-            }
+            fun methodAt(index: Int): MethodReference? =
+                (instructions[index] as? ReferenceInstruction)?.reference as? MethodReference
 
-            check(cropCalls.size == 1) {
-                "Esperada uma chamada Bitmap.createBitmap(Bitmap, int, int, int, int), encontradas: ${cropCalls.size}"
-            }
+            val cropIndex = instructions.indices.singleOrNull { methodAt(it)?.name == "createBitmap" }
+                ?: error("Não foi encontrada uma chamada única a Bitmap.createBitmap")
 
-            val moveResultIndex = cropCalls.single().index + 1
-            check(
-                moveResultIndex < instructions.size &&
-                    instructions[moveResultIndex].opcode == Opcode.MOVE_RESULT_OBJECT
-            ) {
-                "Bitmap.createBitmap não é seguido por move-result-object"
-            }
+            // A leitura fica depois de Intrinsics.checkNotNull, no ponto de junção dos dois
+            // caminhos: bitmap recortado ou bitmap original quando não há recorte.
+            val checkIndex = (cropIndex + 1 until instructions.size).firstOrNull { index ->
+                val ref = methodAt(index)
+                ref?.definingClass == "Lkotlin/jvm/internal/Intrinsics;" &&
+                    ref.name == "checkNotNull" &&
+                    ref.returnType == "V"
+            } ?: error("Não foi encontrado Intrinsics.checkNotNull após o recorte")
 
-            val bitmapRegister = getInstruction<OneRegisterInstruction>(moveResultIndex).registerA
+            val bitmapRegister = getInstruction<FiveRegisterInstruction>(checkIndex).registerC
             addInstructions(
-                moveResultIndex + 1,
+                checkIndex + 1,
                 "invoke-static/range { v$bitmapRegister .. v$bitmapRegister }, $EXT->sample(Landroid/graphics/Bitmap;)V",
             )
         }
