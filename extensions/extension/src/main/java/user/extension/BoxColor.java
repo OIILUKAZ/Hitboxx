@@ -9,54 +9,80 @@ import android.view.View;
 import android.view.ViewParent;
 import android.widget.TextView;
 
-import java.util.HashMap;
+import java.util.Arrays;
 
 public final class BoxColor {
     private static volatile int color = Color.BLACK;
+    // Fixed-size histogram avoids thousands of short-lived HashMap entries per capture.
+    private static final int[] HISTOGRAM = new int[4096];
 
     private BoxColor() {}
 
-    /** Amostra a cor predominante do bitmap recortado, com limite de 40 x 40 pixels. */
-    public static void sample(Bitmap bitmap) {
-        if (bitmap == null || bitmap.isRecycled()) return;
+    /** Samples the cropped Bitmap.createBitmap result, with at most 32 x 32 pixel reads. */
+    public static synchronized void sample(Bitmap bitmap) {
+        if (bitmap == null) return;
 
         try {
-            int width = bitmap.getWidth();
-            int height = bitmap.getHeight();
+            if (bitmap.isRecycled()) return;
+            final int width = bitmap.getWidth();
+            final int height = bitmap.getHeight();
             if (width <= 0 || height <= 0) return;
 
-            int stepX = Math.max(1, (width + 39) / 40);
-            int stepY = Math.max(1, (height + 39) / 40);
-            HashMap<Integer, int[]> bins = new HashMap<>();
-            int[] best = null;
+            Arrays.fill(HISTOGRAM, 0);
+            final int sampleWidth = Math.min(32, width);
+            final int sampleHeight = Math.min(32, height);
 
-            for (int y = 0; y < height; y += stepY) {
-                for (int x = 0; x < width; x += stepX) {
+            for (int row = 0; row < sampleHeight; row++) {
+                int y = (int) (((long) (row * 2 + 1) * height) / (sampleHeight * 2L));
+                for (int col = 0; col < sampleWidth; col++) {
+                    int x = (int) (((long) (col * 2 + 1) * width) / (sampleWidth * 2L));
                     int pixel = bitmap.getPixel(x, y);
-                    int key = pixel & 0x00F0F0F0;
-                    int[] bucket = bins.get(key);
-                    if (bucket == null) bins.put(key, bucket = new int[4]);
-                    bucket[0]++;
-                    bucket[1] += Color.red(pixel);
-                    bucket[2] += Color.green(pixel);
-                    bucket[3] += Color.blue(pixel);
-                    if (best == null || bucket[0] > best[0]) best = bucket;
+                    int index = ((Color.red(pixel) >> 4) << 8)
+                        | ((Color.green(pixel) >> 4) << 4)
+                        | (Color.blue(pixel) >> 4);
+                    HISTOGRAM[index]++;
                 }
             }
 
-            if (best != null) {
-                color = Color.rgb(
-                    best[1] / best[0],
-                    best[2] / best[0],
-                    best[3] / best[0]
-                );
+            int bestIndex = 0;
+            int bestCount = 0;
+            for (int i = 0; i < HISTOGRAM.length; i++) {
+                if (HISTOGRAM[i] > bestCount) {
+                    bestCount = HISTOGRAM[i];
+                    bestIndex = i;
+                }
+            }
+            if (bestCount == 0) return;
+
+            long red = 0;
+            long green = 0;
+            long blue = 0;
+            int count = 0;
+            for (int row = 0; row < sampleHeight; row++) {
+                int y = (int) (((long) (row * 2 + 1) * height) / (sampleHeight * 2L));
+                for (int col = 0; col < sampleWidth; col++) {
+                    int x = (int) (((long) (col * 2 + 1) * width) / (sampleWidth * 2L));
+                    int pixel = bitmap.getPixel(x, y);
+                    int index = ((Color.red(pixel) >> 4) << 8)
+                        | ((Color.green(pixel) >> 4) << 4)
+                        | (Color.blue(pixel) >> 4);
+                    if (index == bestIndex) {
+                        red += Color.red(pixel);
+                        green += Color.green(pixel);
+                        blue += Color.blue(pixel);
+                        count++;
+                    }
+                }
+            }
+            if (count > 0) {
+                color = Color.rgb((int) (red / count), (int) (green / count), (int) (blue / count));
             }
         } catch (RuntimeException ignored) {
-            // A sampling failure must not abort the screen-capture coroutine.
+            // Sampling is optional and must never abort the screen-capture coroutine.
         }
     }
 
-    /** Aplica a cor à caixa. O toque longo cicla a opacidade e persiste a escolha. */
+    /** Applies sampled color and installs the persisted long-press opacity cycle. */
     public static void apply(View root) {
         if (root == null) return;
 
@@ -78,31 +104,31 @@ public final class BoxColor {
                 }
             }
 
-            SharedPreferences prefs =
-                context.getSharedPreferences("box_color", Context.MODE_PRIVATE);
-            TextView text = (TextView) content;
-            paint(box, text, prefs.getInt("opacity", 100));
-
             final View targetBox = box;
+            final TextView text = (TextView) content;
+            final SharedPreferences prefs =
+                context.getSharedPreferences("box_color", Context.MODE_PRIVATE);
+            paint(targetBox, text, prefs.getInt("opacity", 100));
+
             text.setOnLongClickListener(view -> {
-                int current = prefs.getInt("opacity", 100);
-                int next = current == 100 ? 80 :
-                           current == 80 ? 60 :
-                           current == 60 ? 40 : 100;
-                prefs.edit().putInt("opacity", next).apply();
-                paint(targetBox, (TextView) view, next);
-                return true;
+                try {
+                    int current = prefs.getInt("opacity", 100);
+                    int next = current == 100 ? 80 : current == 80 ? 60 : current == 60 ? 40 : 100;
+                    paint(targetBox, (TextView) view, next);
+                    prefs.edit().putInt("opacity", next).apply();
+                    return true;
+                } catch (RuntimeException ignored) {
+                    return false;
+                }
             });
         } catch (RuntimeException ignored) {
-            // The optional appearance patch must not close the floating translation UI.
+            // Optional styling must not close the floating translation UI.
         }
     }
 
     private static View find(View root, String name) {
         Context context = root.getContext();
-        int id = context.getResources().getIdentifier(
-            name, "id", context.getPackageName()
-        );
+        int id = context.getResources().getIdentifier(name, "id", context.getPackageName());
         return id == 0 ? null : root.findViewById(id);
     }
 
@@ -115,16 +141,13 @@ public final class BoxColor {
             Color.green(background),
             Color.blue(background)
         ));
-        drawable.setCornerRadius(
-            8 * box.getResources().getDisplayMetrics().density
-        );
+        drawable.setCornerRadius(8 * box.getResources().getDisplayMetrics().density);
         box.setBackground(drawable);
         text.setBackground(null);
 
-        double luminance =
-            0.299 * Color.red(background) +
-            0.587 * Color.green(background) +
-            0.114 * Color.blue(background);
+        double luminance = 0.299 * Color.red(background)
+            + 0.587 * Color.green(background)
+            + 0.114 * Color.blue(background);
         text.setTextColor(luminance > 140 ? Color.BLACK : Color.WHITE);
     }
 }

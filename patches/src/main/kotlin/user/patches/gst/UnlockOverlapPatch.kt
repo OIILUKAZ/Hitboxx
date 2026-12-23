@@ -1,8 +1,8 @@
 package user.patches.gst
 
 import app.morphe.patcher.Fingerprint
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
-import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.patch
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
@@ -17,7 +17,7 @@ private object ResetPositionOnDropFingerprint : Fingerprint(
 @Suppress("unused")
 val unlockOverlapPatch = patch(
     name = "Permitir sobrepor as caixas",
-    description = "Mantém a posição em que a caixa foi solta, preservando o redimensionamento interno.",
+    description = "Preserva a posição solta sem pular o redimensionamento nem a atualização do WindowManager.",
     default = true,
 ) {
     compatibleWith(COMPATIBILITY)
@@ -31,14 +31,23 @@ val unlockOverlapPatch = patch(
                     reference.parameterTypes.map { it.toString() } == listOf("I")
             }.map { it.index }
 
-            check(positionUpdates.isNotEmpty()) {
-                "Não foi encontrada chamada updateFinalPosition(I) em resetPositionOnDrop"
+            // APK 2.1.4 has four drop paths that recalculate Y.
+            // Keep updateFinalPosition: it also calls WindowManager.updateViewLayout.
+            // Replace only its input with the current Y so it updates layout without resetting it.
+            check(positionUpdates.size == 4) {
+                "Esperadas 4 chamadas updateFinalPosition(I), encontradas: ${positionUpdates.size}"
             }
 
-            // Não anula resetPositionOnDrop inteiro: resizeAfterDrop e as outras verificações
-            // continuam executando. Só são removidas as chamadas que movem a janela.
             positionUpdates.asReversed().forEach { index ->
-                replaceInstruction(index, "nop")
+                addInstructions(
+                    index,
+                    """
+                        invoke-virtual {p0}, Lcom/niven/game/widget/floating/FloatAutoResultFree;->getLayoutParams()Landroid/view/WindowManager${'$'}LayoutParams;
+                        move-result-object t0
+                        iget t1, t0, Landroid/view/WindowManager${'$'}LayoutParams;->y:I
+                        move p1, t1
+                    """.trimIndent(),
+                )
             }
         }
     }

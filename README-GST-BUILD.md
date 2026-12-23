@@ -1,35 +1,21 @@
-# Game Screen Translate 2.1.4 — Morphe patches
+# Game Screen Translate 2.1.4 — Morphe patch v4
 
 Target: `com.niven.game`, version `2.1.4`.
 
-## Corrections in this build
+## Changes
 
-- The adaptive color hook samples the bitmap returned by
-  `Bitmap.createBitmap(Bitmap, x, y, width, height)` in
-  `ScreenCapture.capture`. It does not sample the full-screen bitmap returned by
-  `BitmapExtKt.cropAndResize`.
-- The sampling helper limits sampling to a 40 × 40 grid and catches runtime
-  sampling failures so an optional color effect cannot abort the capture coroutine.
-- The floating-box appearance hook also catches runtime view errors.
-- The overlap patch no longer returns from `resetPositionOnDrop` immediately.
-  It preserves `resizeAfterDrop` and the remaining checks, replacing only the
-  `updateFinalPosition` calls that move the window after release.
+- Adaptive color samples the exact `Bitmap.createBitmap(Bitmap, x, y, width, height)` result in `ScreenCapture.capture`, not the full-screen `cropAndResize` output.
+- The color sampler uses a fixed 4096-bin histogram and at most 32 × 32 pixel positions. It catches bitmap runtime failures so the optional color effect cannot abort a capture.
+- The long-press callback also guards view/preference operations against runtime exceptions.
+- The overlap patch no longer returns early from `resetPositionOnDrop`, and no longer removes `updateFinalPosition` calls. The four calls now receive the current `WindowManager.LayoutParams.y`, so the app still executes `WindowManager.updateViewLayout` and preserves the dropped Y position.
 
-## Capture stop / apparent crash investigation
+## Crash investigation
 
-The APK's `Shooter` implementation registers `MediaProjection.Callback.onStop()`.
-That callback logs `Shooter onStop: MediaProjection invalidated, clearing intentHolder`,
-then clears the stored projection intent and the ready flag. Its `shot()` coroutine
-also has an image-available timeout. `FloatService.captureScreen` handles an invalid
-projection by returning to its permission-request flow; the bytecode does not show
-that the color or overlap hooks stop MediaProjection.
+APK 2.1.4 bytecode shows that `resetPositionOnDrop` has four branches. The former no-op patch removed all four calls to `updateFinalPosition`. That method does more than change Y: it also calls `WindowManager.updateViewLayout`. Skipping it left the window update out of the drop path. The new patch preserves that update while keeping the existing Y value.
 
-Android may stop a projection when the system status-bar projection chip is used,
-the screen is locked, another projection session starts, or the process is killed.
-This is not by itself proof of an app crash. A real crash still requires the device's
-runtime exception/stack trace (for example, the FATAL EXCEPTION section from logcat).
+This is a concrete patch-side risk found by static analysis. It is not proof that it was the only crash cause. If the app still crashes, a device stack trace is needed to identify the remaining fault. No runtime crash was reproduced in this environment.
 
 ## Build
 
-GitHub Actions workflow: **Build Game Screen Translate Morphe Patch**.
-The `.mpp` is uploaded as the workflow artifact.
+GitHub Actions: **Build Game Screen Translate Morphe Patch**.
+Artifact: `game-screen-translate-morphe-mpp`.

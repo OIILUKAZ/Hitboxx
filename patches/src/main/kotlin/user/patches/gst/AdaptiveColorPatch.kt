@@ -27,15 +27,13 @@ private object UpdateContentFingerprint : Fingerprint(
 @Suppress("unused")
 val adaptiveColorPatch = patch(
     name = "Cor adaptável na tradução",
-    description = "Usa a cor do recorte real da caixa. Toque longo alterna a opacidade.",
+    description = "Usa a cor do bitmap recortado, sem ler a tela inteira.",
     default = true,
 ) {
     compatibleWith(COMPATIBILITY)
     extendWith("extensions/extension.mpe")
     execute {
         CaptureFingerprint.method.apply {
-            // cropAndResize é o bitmap da tela inteira. O recorte selecionado é o retorno
-            // de Bitmap.createBitmap(Bitmap, x, y, width, height).
             val cropCalls = instructions.withIndex().filter { (_, instruction) ->
                 val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
                 reference?.definingClass == "Landroid/graphics/Bitmap;" &&
@@ -57,7 +55,6 @@ val adaptiveColorPatch = patch(
                 "Bitmap.createBitmap não é seguido por move-result-object"
             }
 
-            // Amostra exatamente o bitmap retornado pelo createBitmap (o recorte), não a tela inteira.
             val bitmapRegister = getInstruction<OneRegisterInstruction>(moveResultIndex).registerA
             addInstructions(
                 moveResultIndex + 1,
